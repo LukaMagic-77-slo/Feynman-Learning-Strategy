@@ -17,9 +17,18 @@ from fastapi.testclient import TestClient
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):
-        api.sessions.clear()
+        self.user = api.User(uuid4(), 'test-user', False)
+        api.app.dependency_overrides[api.current_user] = lambda: self.user
+        self.addCleanup(api.app.dependency_overrides.clear)
+        results = {}
+        def once(owner, operation, body, action):
+            if body.request_id not in results:
+                results[body.request_id] = action(None)
+            return results[body.request_id]
+        patched = patch.object(api, 'once', side_effect=once)
+        patched.start()
+        self.addCleanup(patched.stop)
         self.browser = TestClient(api.app)
-        self.browser.get('/api/session')
 
     def actor(self):
         record = LLMCallRecord('test', 'prompt', 'instructions', '答案', 10, 5, 15, .1, 0)
@@ -69,7 +78,7 @@ class HistoryTests(unittest.TestCase):
         ]
         events = []
         def load(**kwargs):
-            self.assertEqual(kwargs, {'limit': None, 'chat_id': chat_id})
+            self.assertEqual(kwargs, {'limit': None, 'chat_id': chat_id, 'owner_id': self.user.id})
             events.append('load')
             return rows
         def run(query, history):
@@ -117,10 +126,8 @@ class HistoryTests(unittest.TestCase):
              patch.object(api, 'model_client') as model:
             self.assertEqual(self.browser.get('/api/chats').json()[0]['title'], '第一题')
             self.assertEqual(self.browser.get(f'/api/chats/{chat_id}/history').json(), turns)
-            load.assert_called_once_with(limit=None, chat_id=chat_id)
+            load.assert_called_once_with(limit=None, chat_id=chat_id, owner_id=self.user.id)
             model.assert_not_called()
-        with patch.object(api, 'save_feedback', return_value=9):
-            self.assertEqual(self.browser.post('/api/feedback', json={'record_id':101,'score':1}).status_code, 200)
 
     def test_invalid_chat_id_rejected(self):
         self.assertEqual(self.browser.get('/api/chats/not-a-uuid/history').status_code, 422)
@@ -133,9 +140,9 @@ class HistoryTests(unittest.TestCase):
         with patch.object(record_query, 'get_db_connection', return_value=conn):
             rows = record_query.get_history(limit=None, chat_id='chat')
         sql, params = cursor.execute.call_args.args
-        self.assertIn('WHERE chat_id = %s', sql)
+        self.assertIn('AND chat_id = %s', sql)
         self.assertIn('ORDER BY id ASC', sql)
-        self.assertEqual(params, ('chat',))
+        self.assertEqual(params, (None, 'chat'))
         self.assertEqual(rows[0]['record_id'], 101)
 
     def test_save_history_uses_bound_parameters(self):

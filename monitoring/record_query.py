@@ -53,7 +53,7 @@ def get_conversations(limit=10):
 
     return [row_to_record(row) for row in rows]
 
-def get_chat_list(limit=100):
+def get_chat_list(limit=100, owner_id=None):
     """以每段聊天最早保存的一条用户提问作标题，最近活动的聊天在前。"""
     conn = get_db_connection()
     try:
@@ -65,13 +65,14 @@ def get_chat_list(limit=100):
                            MAX(timestamp) AS updated_at, COUNT(*) AS turns
                     FROM chat_history
                     WHERE chat_id IS NOT NULL AND purpose = 'qa_answer'
+                      AND owner_id IS NOT DISTINCT FROM %s
                     GROUP BY chat_id
                 )
                 SELECT c.chat_id, h.question, c.updated_at, c.turns
                 FROM chats c JOIN chat_history h ON h.id = c.first_id
                 ORDER BY c.updated_at DESC, c.first_id DESC
                 LIMIT %s
-                """, (limit,),
+                """, (owner_id, limit),
             )
             rows = cur.fetchall()
     finally:
@@ -79,7 +80,7 @@ def get_chat_list(limit=100):
     return [dict(zip(['chat_id', 'title', 'updated_at', 'turns'], row)) for row in rows]
 
 
-def get_history(limit=10, chat_id=None):
+def get_history(limit=10, chat_id=None, owner_id=None):
     conn = get_db_connection()
     try:
         with conn.cursor() as cur:
@@ -87,10 +88,11 @@ def get_history(limit=10, chat_id=None):
                 SELECT id, question, answer, course, purpose, chat_id, session_id,
                        user_answer, timestamp, conversation_id, usage_json
                 FROM chat_history
+                WHERE owner_id IS NOT DISTINCT FROM %s
             """
-            params = []
+            params = [owner_id]
             if chat_id is not None:
-                sql += " WHERE chat_id = %s AND purpose = 'qa_answer' ORDER BY id ASC"
+                sql += " AND chat_id = %s AND purpose = 'qa_answer' ORDER BY id ASC"
                 params.append(chat_id)
             else:
                 sql += " ORDER BY timestamp DESC, id DESC"

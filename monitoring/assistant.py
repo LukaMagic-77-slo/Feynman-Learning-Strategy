@@ -14,9 +14,10 @@ from call_record import persist_record
 
 
 class AgentWithRecord(LangChainRAG):
-    def __init__(self, course='概率论'):
+    def __init__(self, course='概率论', owner_id=None):
         super().__init__()
         self.course = course
+        self.owner_id = owner_id
         self.last_call = None
         self.last_conversation_id = None
         self.last_monitor_error = None
@@ -39,6 +40,7 @@ class AgentWithRecord(LangChainRAG):
         errors = []
         for record in self.call_record:
             record.course = self.course
+            record.owner_id = self.owner_id
             record.purpose = 'qa_answer'
             if record.id is None:
                 _, error = persist_record(record, query, self.course)
@@ -61,5 +63,5 @@ class AgentWithRecord(LangChainRAG):
         self.last_monitor_error = '; '.join(errors) or None
 
 
-def create_assistant():
-    return AgentWithRecord()
+def create_assistant(owner_id=None):
+    return AgentWithRecord(owner_id=owner_id)

@@ -13,10 +13,10 @@ def save_conversation(record, question, course):
                     question, answer, course, model, instructions, prompt, 
                     prompt_tokens, completion_tokens, total_tokens, 
                     response_time, cost, timestamp,
-                    purpose, session_id, user_answer
+                    purpose, session_id, user_answer, owner_id
                 ) VALUES(
                     %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s
+                    %s, %s, %s, %s
                 )
                 RETURNING id
                 """,
@@ -36,6 +36,7 @@ def save_conversation(record, question, course):
                     record.purpose,
                     record.session_id,
                     record.user_answer,
+                    record.owner_id,
                 ),
             )
             conversation_id = cur.fetchone()[0]

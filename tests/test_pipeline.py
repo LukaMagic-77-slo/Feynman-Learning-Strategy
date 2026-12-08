@@ -9,7 +9,8 @@ from rag import RAG
 class PipelineTests(unittest.TestCase):
     def test_data_and_text(self):
         docs = load_knowledge_data()
-        self.assertEqual(len(docs), 40)
+        self.assertEqual(len(docs), 99)
+        self.assertEqual(len({doc['章节'] for doc in docs}), 8)
         self.assertIn(docs[0]['关键词'][0], document_text(docs[0]))
 
     def test_vector_rejects_nan(self):

@@ -6,6 +6,8 @@ dist/
 wheels/
 *.egg-info/
 .venv/
+.venv-cache/
+.local-backups/
 # Secrets and machine-specific configuration
 .env
 .env.*

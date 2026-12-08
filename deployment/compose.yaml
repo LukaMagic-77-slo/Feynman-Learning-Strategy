@@ -1,0 +1,34 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: feynman
+      POSTGRES_USER: feynman
+      POSTGRES_PASSWORD: ${FEYNMAN_DB_PASSWORD:?Set FEYNMAN_DB_PASSWORD in the deployment env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U feynman -d feynman"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  web:
+    image: ${FEYNMAN_WEB_IMAGE:?Set FEYNMAN_WEB_IMAGE to the release image tag or digest}
+    env_file: ${FEYNMAN_ENV_FILE:-./.env.release}
+    ports:
+      - "127.0.0.1:${FEYNMAN_WEB_PORT:-8000}:8000"
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - models:/home/feynman/.cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+volumes:
+  pgdata:
+  models:

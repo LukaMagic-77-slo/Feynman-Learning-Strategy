@@ -69,7 +69,7 @@ save_feedback(conversation_id, 'user', score=-1, user_id=browser_session_id)
 
 浏览器会话ID可在session_state中用uuid生成；它是匿名会话标识，不是登录认证。若省略user_id，默认anonymous，只适合本地单用户测试。同一记录、来源、用户再次提交会更新原反馈，而不是不断新增。旧反馈user_id为NULL，不合并、不删除历史数据。
 
-get_conversations()返回对象现在包含id、question、course、purpose、session_id、user_answer。get_stats()仍统计全部已保存成功调用，空表的统计值为0。Dashboard应显示人民币估算费用；暂未加入按用途、日期或用户过滤。
+get_conversations()返回对象现在包含id、question、course、purpose、session_id、user_answer。get_stats()仍统计全部已保存成功调用，空表的统计值为0。本地统计显示人民币估算费用，Web 使用账号归属筛选。
 
 ## 表结构
 
@@ -96,9 +96,9 @@ uv run python monitoring/init_db.py
 
 ## 新前端接入
 
-FastAPI 的 api.py 复用本目录对象，并在后端生成匿名会话身份；React 只提交按钮选择，后端执行 save_feedback。Dashboard 由接口查询数据库后交给前端渲染，当前增加了最近记录与每日 Token 展示，但仍是全库统计，不是用户权限隔离的个人页面。
+FastAPI 的 api.py 复用本目录对象。Web 记录写入时带账号归属，赞踩前检查该记录是否属于当前用户。Dashboard 默认返回个人已保存调用，管理员可查看全库和完整提示词。
 
-练习对象需在同一会话中跨出题、评价保留。Web 会话当前存在单个 Python 进程内，不支持直接增加 workers；重启后重新出题。完整接口说明见 [WEB_README.md](../WEB_README.md)。
+Web 出题后将资料快照与练习状态保存至 PostgreSQL，评判时用快照恢复原对象。多个 worker 可读取共享状态，总并发仍受每 worker 配置和供应商额度限制。接口见 [WEB_README.md](../WEB_README.md)。
 
 ## 隐私与可改进方向
 

@@ -10,10 +10,11 @@ load_dotenv(PROJECT_DIR / ".env")
 DB_TIMEZONE = datetime.now().astimezone().tzinfo
 print(f"Using timezone: {DB_TIMEZONE}")
 
-def get_db_connection():
+def get_db_connection(*, autocommit=False):
     return psycopg.connect(
         os.environ["DATABASE_URL"],
         connect_timeout=10,
+        autocommit=autocommit,
     )
 
 def init_db(drop=False):
@@ -102,8 +103,15 @@ def init_history(drop=False):
     finally:
         conn.close()
 
+def init_web():
+    schema = PROJECT_DIR / "deployment" / "web_schema.sql"
+    with get_db_connection() as conn:
+        conn.execute(schema.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     init_db()
     init_feedback()
     init_history()
+    init_web()
     print("Database initialized")

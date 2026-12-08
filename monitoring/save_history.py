@@ -13,9 +13,9 @@ def save_history(record, question, course, conversation_id=None, usage=None):
                 """
                 INSERT INTO chat_history (
                     question, answer, course, purpose, chat_id, session_id, user_answer, timestamp,
-                    conversation_id, usage_json
+                    conversation_id, usage_json, owner_id
                 ) VALUES(
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 RETURNING id
                 """,
@@ -30,6 +30,7 @@ def save_history(record, question, course, conversation_id=None, usage=None):
                     timestamp,
                     conversation_id,
                     Jsonb(usage) if usage is not None else None,
+                    record.owner_id,
                 ),
             )
             history_id = cur.fetchone()[0]

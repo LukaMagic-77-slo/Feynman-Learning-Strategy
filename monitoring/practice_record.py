@@ -8,10 +8,11 @@ from call_record import LLMCallRecord, calculate_cost, persist_record
 
 
 class PracticeWithRecord:
-    def __init__(self, client, course="概率论", session_id=None):
+    def __init__(self, client, course="概率论", session_id=None, owner_id=None):
         self.client = client
         self.course = course
         self.session_id = session_id or str(uuid4())
+        self.owner_id = owner_id
         self.last_call = None
         self.last_conversation_id = None
         self.last_monitor_error = None
@@ -19,6 +20,13 @@ class PracticeWithRecord:
         self.judge_record_id = None
         self._question = None
         self._knowledge = None
+
+    def snapshot(self):
+        return {"question": self._question, "knowledge": self._knowledge}
+
+    def restore(self, snapshot):
+        self._question = snapshot["question"]
+        self._knowledge = snapshot["knowledge"]
 
     def _reset(self):
         self.last_call = None
@@ -34,7 +42,7 @@ class PracticeWithRecord:
             total_tokens=usage.total_tokens, response_time=elapsed,
             cost=calculate_cost(os.environ["DASHSCOPE_MODEL"], usage),
             question=question, course=self.course, purpose=purpose,
-            session_id=self.session_id, user_answer=user_answer,
+            session_id=self.session_id, user_answer=user_answer, owner_id=self.owner_id,
         )
         self.last_call = record
         self.last_conversation_id, self.last_monitor_error = persist_record(

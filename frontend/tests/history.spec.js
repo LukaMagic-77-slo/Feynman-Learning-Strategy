@@ -1,6 +1,9 @@
 import {test,expect} from '@playwright/test';
 
 test('聊天标题、继续提问、切换、刷新恢复与手机历史入口',async({page})=>{
+  await page.route('**/api/session',route=>route.fulfill({json:{id:'learner',username:'learner'}}));
+  await page.route('**/api/health',route=>route.fulfill({json:{database:true}}));
+  await page.route('**/api/practice/current',route=>route.fulfill({body:'null',contentType:'application/json'}));
   const chats=new Map(),requests=[],failures=[];
   page.on('pageerror',e=>failures.push(e.message));
   await page.route('**/api/chats',route=>route.fulfill({json:[...chats].map(([chat_id,turns])=>({chat_id,title:turns[0].question,turns:turns.length,updated_at:new Date().toISOString()})).reverse()}));

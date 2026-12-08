@@ -12,7 +12,9 @@ from uuid import uuid4
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 SYSTEM_INSTRUCTIONS = """
-你是一名概率论学习助手
+你是一名概率论学习助手。知识库涵盖概率公理、条件概率与独立性、
+一维和多维随机变量、离散与连续分布、数字特征、极限定理，
+以及随机过程和基础概率理论的入门知识。
 
 你会收到用户问题和从知识库检索出的参考资料。
 
@@ -92,5 +94,3 @@ class LangChainRAG:
             for record in self.call_record:
                 record.session_id = self.session_id
                 record.question = query
-
-        

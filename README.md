@@ -2,7 +2,7 @@
 
 阅读入口：[项目迭代导览](docs/EVOLUTION.md) · [Agent：手写版与 LangChain 版](agent/README.md)。
 
-模块说明：[数据](data/README.md) · [评估](evaluation/README.md) · [费曼练习](practice/README.md) · [监控与反馈](monitoring/README.md) · [聊天历史](monitoring/HISTORY_README.md) · [React 前端](frontend/README.md) · [后端测试](tests/README.md) · [浏览器测试](frontend/tests/README.md)。根目录的 RAG、向量存储和 API 说明见下文及 [Web 接入说明](WEB_README.md)。
+模块说明：[数据](data/README.md) · [评估](evaluation/README.md) · [费曼练习](practice/README.md) · [监控与反馈](monitoring/README.md) · [聊天历史](monitoring/HISTORY_README.md) · [React 前端](frontend/README.md) · [后端测试](tests/README.md) · [浏览器测试](frontend/tests/README.md)。根目录的 RAG、向量存储和 API 说明见下文及 [Web 接入说明](WEB_README.md)。部署、备份和回滚见 [部署手册](deployment/README.md)。
 
 ## 当前运行版本与学习脉络
 
@@ -29,8 +29,8 @@
 
 项目结合 LLM Zoomcamp 中的 RAG、检索评估、LLM-as-a-Judge、调用监控与用户反馈，完成从本地知识整理到学习界面的一条完整链路。后端使用 Python，提供 React + FastAPI 界面，同时保留 Streamlit 版本。
 
-> **当前是小规模知识库演示版，仅支持数据库内已收录的知识点。**
-> 初始数据包含 40 条知识，聚焦概率密度函数、分布函数、均匀分布、正态分布和指数分布，不覆盖完整概率论课程，也不支持任意学科的开放问答。模型的回答与评价可能出错，不应代替教材、教师或人工判断。
+> **当前知识库有 99 条，覆盖本科概率论主干八章。**
+> 涵盖随机事件、离散与连续分布、联合分布、数字特征、极限定理，并提供随机过程和基础概率理论入门。问答与练习的具体范围由已入库知识决定。
 
 ## 两种学习方式
 
@@ -213,7 +213,7 @@ uv run python evaluation/run_llm_judge.py
 
 LangChain 问答通过 `wrap_model_call` 在每次模型调用后创建 `LLMCallRecord`，由外层保存到 `conversations`。`record.id` 是数据库主键；`session_id` 关联一次用户任务中的多次模型调用；`chat_id` 关联连续多轮聊天。最终回答记录用于反馈，页面用量为整轮汇总，汇总不再重复入库。模型请求耗时不包含独立执行的本地搜索耗时，也不是整轮任务总耗时。
 
-两个模块都支持结果反馈：问答关联回答记录，练习评价关联裁判记录。同一记录、来源和会话用户再次投票会更新原反馈，支持赞踩改票，避免重复点击不断新增。匿名会话 ID 不是登录身份。
+两个模块都支持结果反馈。问答关联回答记录，练习评价关联裁判记录。同一账号对同一记录改票会更新原反馈。
 
 模型已生成答案但记录保存失败时，仍向用户展示结果，并提示保存失败；没有记录 ID 时不能提交对应反馈。Dashboard 展示已保存的调用、Token、平均耗时、估算费用、反馈及记录详情。
 
@@ -263,9 +263,10 @@ docker run -d --name feynman-pg \
 uv run python vector.py validate
 uv run python vector.py ingest
 uv run python monitoring/init_db.py
+uv run python -m web_auth student01
 ```
 
-已有知识向量不需要每次启动重新生成；更新知识后再入库。监控默认初始化不会删除历史记录；不要在真实数据上使用 `drop=True`，它会尝试删除调用表及其数据。
+已有知识向量不需要每次启动重新生成。升级到本版后执行一次增量入库。通过本机 HTTP 开发时，将 FEYNMAN_COOKIE_SECURE 设为 false。监控默认初始化不会删除历史记录；不要在真实数据上使用 `drop=True`，它会尝试删除调用表及其数据。
 
 ### 4. 启动新版界面
 
@@ -305,17 +306,15 @@ uv run python vector.py search "指数分布为什么具有无记忆性？"
 uv run python -m unittest discover -s tests -v
 ```
 
-测试覆盖数据、业务链路及 API；模型操作通过替身验证，不代表真实模型质量。API Dashboard 测试可能读取本地数据库，需要有效的数据库配置。前端浏览器测试位于 `frontend/tests/`，可在配置好 Playwright 浏览器环境后执行 `npm run test:ui`。
+测试覆盖数据、LangChain 监控、业务和 API。设置 FEYNMAN_TEST_DATABASE_URL 可运行真实 PostgreSQL 的 Web 集成测试，模型通过替身验证。前端测试在 `frontend/tests/` 下。
 
-**迁移中的测试状态：** `tests/test_agent_monitor.py` 仍按手写 Agent 的 client 注入和注册表设计，尚未适配当前 LangChain 包装类，不能宣称完整测试集已通过。迁移时先更新模型替身与中间件测试，不要直接把旧测试当作当前接线的证明；本次整理不运行可能漏掉模型替身的旧监控测试。
-
-当前版本是本机单用户原型：没有完整登录、权限和生产部署方案。FastAPI 匿名会话保存在单进程内，闲置过期或进程重启后需要重新出题，不应直接增加多个 workers。Dashboard 含问题、解释、完整提示词等内容，**不要直接公开暴露接口或提交含个人信息的数据库 / CSV**。
+Web 支持在登录页自助注册普通账号。管理员账号由命令行创建。登录、聊天和当前练习存于 PostgreSQL。普通账号查看个人用量，管理员查看全库统计与提示词。公开部署前请按 [部署手册](deployment/README.md) 验证恢复、吞吐和真实模型质量。
 
 导入路径、配置管理、异常处理和模块边界仍有整理空间。本项目优先跑通可理解的端到端流程，尚不是生产级学习平台。
 
 ## 欢迎参与：数据、反馈与代码改进
 
-这个项目目前最大的限制之一是 **知识库太小**。期待有兴趣的同学共同把它变得更可靠、更有学习价值。
+欢迎贡献新增章节的例题、独立评估问题和经人工核对的解释样例。
 
 - **贡献知识数据**：补充已有主题的解释、例题与常见误区，或逐步扩展知识范围。请遵循六字段格式，保持 ID 唯一，注明可核查来源，确认内容有权使用。扩展新学科时还需同步调整提示词、筛选与页面范围说明，不能只添加数据就宣称支持。
 - **贡献真实用户反馈**：使用点赞 / 点踩，或提交具体问题、预期答案、错误描述及复现步骤。尤其欢迎“解释哪里不清楚”和“评价哪里不合理”的反馈，请移除个人信息与密钥。

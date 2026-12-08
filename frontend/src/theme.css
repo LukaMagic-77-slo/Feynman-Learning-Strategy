@@ -407,3 +407,44 @@ footer { background: var(--chrome); border-top-color: var(--edge); color: var(--
   .suggestions button:hover { transform: none; }
   .dashboard .bar { transition-duration: 0.01ms, 0.01ms; }
 }
+.login-screen {
+  --accent: var(--blue);
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f5f7fd;
+}
+.login-card {
+  width: min(100%, 440px);
+  border: 1px solid #dbe2f3;
+  border-radius: 20px;
+  padding: clamp(24px, 6vw, 40px);
+  background: #fcfdff;
+  box-shadow: 0 16px 56px #233e8310;
+}
+.login-card h1 { font-size: 30px; margin: 18px 0 6px; }
+.login-card p { color: #505e77; }
+.login-card form { display: grid; gap: 12px; }
+.login-card label { font-size: 14px; font-weight: 600; }
+.login-card input {
+  width: 100%;
+  min-height: 46px;
+  margin-bottom: 4px;
+  border: 1px solid #bcc9e3;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: inherit;
+  color: inherit;
+  background: #f7f9ff;
+}
+.login-card input:focus-visible { outline: 2px solid #3656d4; outline-offset: 2px; }
+.login-card .primary { min-height: 46px; justify-content: center; margin-top: 8px; }
+.login-card .login-switch { width: 100%; justify-content: center; margin-top: 10px; }
+.login-card #registration-password-hint { margin: -8px 0 0; }
+.account-menu { min-width: 0; }
+.account-menu > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; color: #505e77; }
+.account-menu .secondary { flex-shrink: 0; }
+@media (max-width: 520px) {
+  .account-menu > span { display: none; }
+}

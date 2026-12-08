@@ -1,0 +1,12 @@
+.env
+.env.*
+**/.env*
+.git
+.venv*
+.local-backups/
+**/__pycache__
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+data/*.csv

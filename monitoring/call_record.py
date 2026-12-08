@@ -24,6 +24,7 @@ class LLMCallRecord:
     chat_id: str | None = None
     session_id: str | None = None
     user_answer: str | None = None
+    owner_id: str | None = None
 
 def calculate_cost(model, usage):
     cost = 0

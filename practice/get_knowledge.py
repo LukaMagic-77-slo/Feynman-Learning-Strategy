@@ -5,6 +5,16 @@ import psycopg
 from dotenv import load_dotenv
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+PROBABILITY_SECTIONS = (
+    "随机事件与概率",
+    "离散型随机变量与常见分布",
+    "连续型随机变量与常见分布",
+    "多维随机变量与联合分布",
+    "数字特征与生成函数",
+    "概率不等式与极限定理",
+    "随机过程基础",
+    "基础概率理论",
+)
 
 
 def get_connection():
@@ -20,7 +30,12 @@ def get_sections(course):
                WHERE course = %s ORDER BY section''',
             (course,),
         ).fetchall()
-    return [row[0] for row in rows]
+    sections = [row[0] for row in rows]
+    if course != "概率论":
+        return sections
+    return [section for section in PROBABILITY_SECTIONS if section in sections] + [
+        section for section in sections if section not in PROBABILITY_SECTIONS
+    ]
 
 
 def get_topics(course, section):

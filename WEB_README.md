@@ -1,14 +1,16 @@
 # React + FastAPI 前端
 
-原Streamlit的app.py原样保留，仍可用`uv run streamlit run app.py`运行。本版新增api.py和frontend/，调用同一套Python业务与数据库。
+React 与 FastAPI 使用现有 Python 业务和 PostgreSQL。Streamlit 版本仍可在本机用 `uv run streamlit run app.py` 运行。
 
 ## 日常启动
 
-在WSL项目根目录：
+在项目根目录执行。通过本机 HTTP 开发时，在本机 .env 设置 FEYNMAN_COOKIE_SECURE=false。HTTPS 环境设为 true。首次启动先执行数据入库与 Web 迁移，然后在登录页注册普通账号，或用命令行创建。
 
 ```bash
-cd ~/feynman-platform
 docker start feynman-pg
+uv run python vector.py ingest
+uv run python monitoring/init_db.py
+uv run python -m web_auth student01
 uv run uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
@@ -27,25 +29,26 @@ npm run dev
 
 ## 后端接口
 
-- GET /api/session：分配HttpOnly匿名会话cookie。
+- POST /api/login 和 /api/logout：建立和撤销登录会话。GET /api/session 检查当前账号。
+- POST /api/register：创建普通账号并登录。GET /api/registration 提供自助注册状态。
 - GET /api/sections，GET /api/topics?section=...：数据库精确筛选。
 - POST /api/qa：通过 `monitoring.assistant.create_assistant()` 创建 `AgentWithRecord`，包装当前 `LangChainRAG`；返回最终回答、最终模型记录 ID 和整轮用量。当前独立 `sources` 列表为空，不额外执行搜索补来源。
-- POST /api/practice/questions：复用PracticeWithRecord.ask(section,topic)。
+- POST /api/practice/questions：按章节主题出题，并保存资料快照。GET /api/practice/current 恢复当前练习。
 - POST /api/practice/{exercise_id}/judge：复用本次练习资料快照进行评价。
-- POST /api/feedback：关联该浏览器产生的记录，支持赞/踩改票。
-- GET /api/dashboard：全库成功调用、估算费用、反馈和最近记录。
+- POST /api/feedback：关联当前账号的记录，支持赞踩改票。
+- GET /api/dashboard：普通账号读个人统计，管理员读全库统计。
 
 接口交互文档：http://localhost:8000/docs 。模型密钥和DATABASE_URL仅保存在后端.env，不放入React环境变量。
 
 ## 行为与边界
 
-练习切换主题会清空前端旧题；后端通过exercise_id验证评分对应的当前题。浏览器不接收隐藏参考资料。操作带request_id，同会话重复提交相同已完成操作不再次调用模型；进程重启后不能保证幂等恢复。
+练习切换主题时会清空页面上的旧题。后端按账号和 exercise_id 校验当前题，参考资料保存在服务端。已完成的同账号请求可通过相同 request_id 重取结果。提供方调用中断且结果不明时，服务不会用相同 ID 重发模型请求。
 
-API会话保存在单个Python进程内，闲置4小时后失效，重启后需重新出题；启动时不要增加多个workers。已保存记录和反馈留在PostgreSQL。当前仅供本机单用户原型使用，Dashboard是数据库全部成功记录，不是按登录用户隔离的个人账单。若要公开部署，需另行实现认证和数据权限。
+登录会话有效期为 24 小时。登录、历史和当前练习存于 PostgreSQL，可跨进程重启恢复。将 FEYNMAN_ALLOW_REGISTRATION 设为 false 可关闭自助注册，改用命令行发放账号。部署与并发建议见 [部署手册](deployment/README.md)。
 
 沿用用户现有导入路径，由api.py配置monitoring、evaluation和根目录路径。Streamlit与Python业务文件不因新前端重写。
 
-API重用嵌入模型以避免每次下载，首次问答可能较慢。网络错误在页面显示，不泄露后端配置；失败或重试的完整计费仍以模型控制台为准。不要同时操作两个前端，以免把同一学习过程拆成不同匿名会话。
+每个进程复用嵌入模型，首次问答可能较慢。失败和重试的费用以模型控制台为准。
 
 ## 当前后端与历史版本
 

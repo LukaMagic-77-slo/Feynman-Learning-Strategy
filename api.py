@@ -1,17 +1,12 @@
-"""React前端的本地API；保留Streamlit和现有后端。"""
-import hashlib
-import json
+"""React Web API with PostgreSQL-backed user and learning state."""
 import logging
 import os
 import sys
-import time
 from copy import copy
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from threading import Lock, RLock
-from uuid import UUID, uuid4
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT / 'monitoring'), str(ROOT / 'evaluation'), str(ROOT)]
@@ -19,6 +14,8 @@ from dotenv import load_dotenv
 load_dotenv(ROOT / '.env')
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Query
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from openai import OpenAI, APIConnectionError, APITimeoutError
@@ -26,45 +23,16 @@ from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 
 from assistant import create_assistant
-from init_db import get_db_connection
+from monitoring.init_db import get_db_connection
 from practice_record import PracticeWithRecord
 from practice.get_knowledge import get_sections, get_topics
 from save_feedback import save_feedback
 from save_history import save_history
 from record_query import get_chat_list, get_history
+from web_auth import User, current_user, login, logout, register, registration_open
+from web_state import get_exercise, once, save_exercise, save_judgment
 
 log = logging.getLogger(__name__)
-sessions = {}
-sessions_lock = Lock()
-SESSION_TTL = 4 * 3600
-
-
-@dataclass
-class BrowserSession:
-    id: str
-    updated: float = field(default_factory=time.monotonic)
-    lock: RLock = field(default_factory=RLock)
-    exercise: object = None
-    record_ids: set = field(default_factory=set)
-    responses: dict = field(default_factory=dict)
-
-
-def session(request: Request, response: Response):
-    sid = request.cookies.get('feynman_session')
-    now = time.monotonic()
-    with sessions_lock:
-        for old in [key for key, value in sessions.items() if now - value.updated > SESSION_TTL]:
-            sessions.pop(old, None)
-        state = sessions.get(sid)
-        if state is None:
-            if len(sessions) >= 200:
-                raise HTTPException(503, '会话已满，请稍后再试')
-            sid = str(uuid4())
-            state = sessions[sid] = BrowserSession(sid)
-            response.set_cookie('feynman_session', sid, httponly=True,
-                                samesite='strict', max_age=SESSION_TTL)
-        state.updated = now
-    return state
 
 
 @lru_cache(maxsize=1)
@@ -81,11 +49,21 @@ async def lifespan(app):
     yield
     if model_client.cache_info().currsize:
         model_client().close()
-    sessions.clear()
     model_client.cache_clear()
 
 
 app = FastAPI(title='费曼学习 API', lifespan=lifespan)
+
+
+@app.middleware('http')
+async def browser_api(request, call_next):
+    is_api = request.url.path.startswith('/api/')
+    if is_api and request.method == 'POST' and request.headers.get('sec-fetch-site') in {'cross-site', 'same-site'}:
+        return JSONResponse(status_code=403, content={'detail': '请在本网站提交请求'})
+    response = await call_next(request)
+    if is_api:
+        response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.exception_handler(Exception)
@@ -98,8 +76,24 @@ async def unexpected(request, exc):
     return JSONResponse(status_code=503, content={'detail': message})
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    if request.url.path in {'/api/login', '/api/register'}:
+        return JSONResponse(status_code=422, content={'detail': '请检查账号和密码格式'})
+    return await request_validation_exception_handler(request, exc)
+
+
 class Operation(BaseModel):
     request_id: UUID
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class Registration(Credentials):
+    password_confirmation: str = Field(min_length=1, max_length=256)
 
 
 class Question(Operation):
@@ -135,29 +129,9 @@ class Feedback(BaseModel):
     score: Literal[-1, 1]
 
 
-def once(state, operation, body, action):
-    """同一浏览器重复提交相同请求ID时，返回已完成结果而不再次消费模型。"""
-    payload = body.model_dump(mode='json')
-    key = str(body.request_id)
-    fingerprint = hashlib.sha256(json.dumps([operation, payload], sort_keys=True).encode()).hexdigest()
-    with state.lock:
-        if key in state.responses:
-            previous, result = state.responses[key]
-            if previous != fingerprint:
-                raise HTTPException(409, '请求标识已用于其他内容，请重新提交')
-            return result
-        result = action()
-        state.responses[key] = (fingerprint, result)
-        if len(state.responses) > 100:
-            state.responses.pop(next(iter(state.responses)))
-        return result
-
-
-def monitor_result(state, actor):
+def monitor_result(actor):
     record = actor.last_call
     rid = actor.last_conversation_id
-    if rid is not None:
-        state.record_ids.add(rid)
     return {
         'record_id': rid,
         'save_warning': '结果已生成，但监控记录保存失败，暂不能提交反馈。'
@@ -169,10 +143,39 @@ def monitor_result(state, actor):
     }
 
 
+def session_info(user):
+    return {'id': user.id, 'username': user.username, 'is_admin': user.is_admin,
+            'model': os.getenv('DASHSCOPE_MODEL', '')}
+
+
+@app.post('/api/login')
+def login_user(body: Credentials, request: Request, response: Response):
+    address = request.client.host if request.client else 'unknown'
+    return session_info(login(body.username, body.password, address, response))
+
+
+@app.get('/api/registration')
+def registration_status():
+    return {'open': registration_open()}
+
+
+@app.post('/api/register', status_code=201)
+def register_user(body: Registration, request: Request, response: Response):
+    if body.password != body.password_confirmation:
+        raise HTTPException(422, '两次密码输入不一致')
+    address = request.client.host if request.client else 'unknown'
+    return session_info(register(body.username, body.password, address, response))
+
+
+@app.post('/api/logout')
+def logout_user(request: Request, response: Response):
+    logout(request, response)
+    return {'signed_out': True}
+
+
 @app.get('/api/session')
-def get_session(state=Depends(session)):
-    return {'id': state.id, 'model': os.getenv('DASHSCOPE_MODEL', ''),
-            'scope': 'local-prototype'}
+def get_session(user: User = Depends(current_user)):
+    return session_info(user)
 
 
 @app.get('/api/health')
@@ -185,44 +188,56 @@ def health():
         return {'database': False}
 
 
+@app.get('/readyz', include_in_schema=False)
+def readiness():
+    try:
+        with get_db_connection() as conn:
+            schema_ready, = conn.execute(
+                """SELECT to_regclass('web_sessions') IS NOT NULL
+                   AND to_regclass('web_exercises') IS NOT NULL
+                   AND to_regclass('web_operations') IS NOT NULL"""
+            ).fetchone()
+            knowledge_ready = conn.execute('SELECT 1 FROM feynman_knowledge LIMIT 1').fetchone()
+        ready = schema_ready and bool(knowledge_ready) and (DIST / 'index.html').is_file()
+    except Exception:
+        ready = False
+    return JSONResponse(status_code=200 if ready else 503, content={'ready': ready})
+
+
 @app.get('/api/sections')
-def sections():
+def sections(user: User = Depends(current_user)):
     return get_sections('概率论')
 
 
 @app.get('/api/topics')
-def topics(section: str = Query(min_length=1, max_length=300)):
+def topics(section: str = Query(min_length=1, max_length=300), user: User = Depends(current_user)):
     return get_topics('概率论', section)
 
 
 @app.get('/api/chats')
-def chats(state=Depends(session)):
-    # 本机单用户原型：列出本地知识问答历史，不代表登录用户隔离。
-    return get_chat_list()
+def chats(user: User = Depends(current_user)):
+    return get_chat_list(owner_id=user.id)
 
 
 @app.get('/api/chats/{chat_id}/history')
-def chat_history(chat_id: UUID, state=Depends(session)):
-    rows = get_history(limit=None, chat_id=str(chat_id))
-    # 恢复历史答案的反馈入口，沿用当前匿名浏览器的投票标识。
-    state.record_ids.update(row['record_id'] for row in rows if row['record_id'] is not None)
-    return rows
+def chat_history(chat_id: UUID, user: User = Depends(current_user)):
+    return get_history(limit=None, chat_id=str(chat_id), owner_id=user.id)
 
 
 @app.post('/api/qa')
-def qa(body: Question, state=Depends(session)):
-    def action():
+def qa(body: Question, user: User = Depends(current_user)):
+    def action(conn):
         # 在保存本轮之前读取同一聊天的旧问答，当前问题由Agent自己追加。
         history = []
         if body.chat_id is not None:
-            rows = get_history(limit=None, chat_id=str(body.chat_id))
+            rows = get_history(limit=None, chat_id=str(body.chat_id), owner_id=user.id)
             for row in rows:
                 history.append({'role': 'user', 'content': row['question']})
                 history.append({'role': 'assistant', 'content': row['answer']})
-        actor = create_assistant()
+        actor = create_assistant(owner_id=user.id)
         answer = (actor.rag(body.question, history=history)
                   if body.chat_id is not None else actor.rag(body.question))
-        result = monitor_result(state, actor)
+        result = monitor_result(actor)
         history_id = None
         history_warning = None
         if body.chat_id is not None:
@@ -232,6 +247,7 @@ def qa(body: Question, state=Depends(session)):
                 if record is None:
                     raise ValueError('没有可保存的最终调用记录')
                 record.chat_id = str(body.chat_id)
+                record.owner_id = user.id
                 record.session_id = actor.session_id
                 record.answer = answer
                 history_id = save_history(
@@ -248,59 +264,84 @@ def qa(body: Question, state=Depends(session)):
                 'chat_id': str(body.chat_id) if body.chat_id else None,
                 'history_id': history_id, 'history_warning': history_warning,
                 **result}
-    return once(state, 'qa', body, action)
+    return once(user.id, 'qa', body, action)
+
+
+@app.get('/api/practice/current')
+def current_practice(user: User = Depends(current_user)):
+    with get_db_connection() as conn:
+        exercise = get_exercise(conn, user.id)
+    return {'question': exercise[2], 'result': exercise[3]} if exercise else None
 
 
 @app.post('/api/practice/questions')
-def practice_question(body: PracticeQuestion, state=Depends(session)):
-    def action():
-        actor = PracticeWithRecord(model_client())
+def practice_question(body: PracticeQuestion, user: User = Depends(current_user)):
+    def action(conn):
+        actor = PracticeWithRecord(model_client(), owner_id=user.id)
         try:
             question, _ = actor.ask(body.section, body.topic)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        state.exercise = actor
-        return {'exercise_id': actor.session_id, 'question': question,
-                'section': body.section, 'topic': body.topic, **monitor_result(state, actor)}
-    return once(state, 'practice-question', body, action)
+        result = {'exercise_id': actor.session_id, 'question': question,
+                  'section': body.section, 'topic': body.topic, **monitor_result(actor)}
+        save_exercise(conn, user.id, UUID(actor.session_id), actor.snapshot(), result)
+        return result
+    return once(user.id, 'practice-question', body, action)
 
 
 @app.post('/api/practice/{exercise_id}/judge')
-def practice_judge(exercise_id: UUID, body: Explanation, state=Depends(session)):
-    def action():
-        actor = state.exercise
-        if actor is None or actor.session_id != str(exercise_id):
+def practice_judge(exercise_id: UUID, body: Explanation, user: User = Depends(current_user)):
+    def action(conn):
+        exercise = get_exercise(conn, user.id)
+        if exercise is None or exercise[0] != exercise_id:
             raise HTTPException(409, '练习已过期或已换题，请重新出题')
+        actor = PracticeWithRecord(model_client(), session_id=str(exercise_id), owner_id=user.id)
+        actor.restore(exercise[1])
         result, _ = actor.judge(body.user_answer)
-        return {'exercise_id': actor.session_id, 'user_answer': body.user_answer,
-                'evaluation': result.model_dump(), **monitor_result(state, actor)}
-    return once(state, 'practice-judge:' + str(exercise_id), body, action)
+        response = {'exercise_id': actor.session_id, 'user_answer': body.user_answer,
+                    'evaluation': result.model_dump(), **monitor_result(actor)}
+        save_judgment(conn, user.id, response)
+        return response
+    return once(user.id, 'practice-judge:' + str(exercise_id), body, action)
 
 
 @app.post('/api/feedback')
-def feedback(body: Feedback, state=Depends(session)):
-    with state.lock:
-        if body.record_id not in state.record_ids:
-            raise HTTPException(403, '此记录不属于当前浏览器会话，或会话已过期')
-        fid = save_feedback(body.record_id, 'user', score=body.score, user_id=state.id)
+def feedback(body: Feedback, user: User = Depends(current_user)):
+    with get_db_connection() as conn:
+        owned = conn.execute(
+            'SELECT 1 FROM conversations WHERE id = %s AND owner_id = %s',
+            (body.record_id, user.id),
+        ).fetchone()
+    if not owned:
+        raise HTTPException(403, '此记录不属于当前账号')
+    fid = save_feedback(body.record_id, 'user', score=body.score, user_id=str(user.id))
     return {'id': fid, 'score': body.score}
 
 
 @app.get('/api/dashboard')
-def dashboard(limit: int = Query(default=50, ge=1, le=200)):
-    # 本地原型的全库视图；非登录用户账单。
+def dashboard(limit: int = Query(default=50, ge=1, le=200), user: User = Depends(current_user)):
+    owner = None if user.is_admin else user.id
+    scope = (owner, owner)
     with get_db_connection() as conn:
         stats = conn.execute('''SELECT COUNT(*), COALESCE(SUM(total_tokens),0),
-            COALESCE(SUM(cost),0), COALESCE(AVG(response_time),0) FROM conversations''').fetchone()
+            COALESCE(SUM(cost),0), COALESCE(AVG(response_time),0) FROM conversations
+            WHERE %s::uuid IS NULL OR owner_id = %s''', scope).fetchone()
         daily = conn.execute('''SELECT (timestamp AT TIME ZONE 'Asia/Shanghai')::date AS day,
             COUNT(*), SUM(total_tokens), SUM(cost) FROM conversations
-            GROUP BY day ORDER BY day DESC LIMIT 14''').fetchall()
+            WHERE %s::uuid IS NULL OR owner_id = %s
+            GROUP BY day ORDER BY day DESC LIMIT 14''', scope).fetchall()
         votes = conn.execute('''SELECT COUNT(*) FILTER (WHERE score=1),
-            COUNT(*) FILTER (WHERE score=-1) FROM feedback WHERE source='user' ''').fetchone()
+            COUNT(*) FILTER (WHERE score=-1) FROM feedback f
+            JOIN conversations c ON c.id = f.conversation_id
+            WHERE source='user' AND (%s::uuid IS NULL OR c.owner_id = %s)''', scope).fetchone()
         records = conn.execute('''SELECT id, question, answer, purpose, model, total_tokens,
-            response_time, cost, timestamp, session_id, user_answer, prompt, instructions
-            FROM conversations ORDER BY timestamp DESC, id DESC LIMIT %s''', (limit,)).fetchall()
-    return {'scope':'database', 'stats':dict(zip(['calls','tokens','cost','seconds'],stats)),
+            response_time, cost, timestamp, session_id, user_answer,
+            CASE WHEN %s THEN prompt END, CASE WHEN %s THEN instructions END
+            FROM conversations WHERE %s::uuid IS NULL OR owner_id = %s
+            ORDER BY timestamp DESC, id DESC LIMIT %s''',
+            (user.is_admin, user.is_admin, *scope, limit)).fetchall()
+    return {'scope':'database' if user.is_admin else 'account',
+            'stats':dict(zip(['calls','tokens','cost','seconds'],stats)),
             'daily':[dict(zip(['date','calls','tokens','cost'],r)) for r in reversed(daily)],
             'feedback':{'up':votes[0], 'down':votes[1]},
             'records':[dict(zip(['id','question','answer','purpose','model','tokens','seconds',

@@ -14,13 +14,42 @@
 
 任务结束（或中途异常退出）后，复用 `persist_record / save_conversation` 逐条插入 `conversations`。常规模型调用对应一个 AIMessage、一条记录；同一任务共享 `session_id` 和用户问题。没有改表结构或 Dashboard 查询。当前采用任务退出后入库，进程强制退出时内存记录仍可能丢失。
 
-中间件闭包持有初始化时的列表，因此父类使用 `.clear()`，不能重新赋值为新列表。同一助手目前只适合串行任务；不同请求不应并发清空或共用这份记录状态。API 每次问答新建助手，而离线生成脚本的共享对象并发仍需后续隔离。
+中间件闭包持有初始化时的列表，因此父类使用 `.clear()`，不能重新赋值为新列表。同一助手只适合串行任务。API 每次问答新建助手，离线评测在 `generate_answer()` 内每题新建 `LangChainRAG`，线程复用时各题的 `session_id` 和调用记录仍相互独立。离线答案写入 CSV，不自动写入监控数据库。
 
 last_call 是仅供页面展示的 Token / 耗时 / 费用汇总，不额外入库；last_conversation_id 指向成功任务的最后一条模型记录，供最终答案点赞。任一保存失败会保留答案并显示保存警告。重用助手不会重复插入之前任务的记录。
 
-Dashboard 展示已保存模型调用次数，不是用户任务次数。工具调用轮次可能没有文本，`answer` 列为空是正常表现。每条 `prompt` 保存本次输入快照；后续模型输入可包含已执行工具的返回，但尚未独立保存完整工具执行轨迹。`response_time` 是包围模型 handler 的耗时，不包含框架随后执行的本地搜索；工具耗时与任务总耗时未单独统计。费用沿用现有估算规则，未重新核价。
+Dashboard 展示已保存模型调用次数，不是用户任务次数。工具调用轮次可能没有文本，`answer` 列为空是正常表现。每条 `prompt` 保存本次输入快照；后续模型输入可包含已执行工具的返回。工具中间件将执行状态、结果 ID 和耗时记入 `tool_calls`。费用沿用现有估算规则，未重新核价。
 
-聊天历史已另行接入，见 [历史侧栏说明](HISTORY_README.md)；工具执行表、费曼练习的自适应多轮追问，以及本项目显式配置的调用次数上限尚未实现。框架自带执行限制不等于业务层已经配置了自己的预算。
+聊天历史已另行接入，见 [历史侧栏说明](HISTORY_README.md)。框架自带执行限制不等于业务层已经配置了自己的预算。
+
+## 监控副本脱敏
+
+`redaction.py` 处理常见大陆手机号、邮箱、符合日期格式的 18 位身份证号和 `sk-` 格式密钥。结构化参数中的密码、Authorization、API Key 等指定字段整值隐藏。规则只能识别已覆盖的格式，不等同于完整匿名化。
+
+1. LangChain 中间件处理消息快照、指令、回答和工具参数的副本；轮次结束补写的 `question` 也经过处理。原始消息、检索输入和给用户的回答不变。
+2. `save_record.py` 在提交 SQL 前再次处理监控记录和单独传入的 `question`，保护其他写入路径。序列化的消息、工具返回内容仍可按 JSON 解析。保存失败的监控警告也应用文本规则。
+
+仅作用于新写入的模型及工具监控记录。不改历史数据，不清洗业务聊天历史、练习状态或第三方请求，也不代表其他日志均已脱敏。使用虚构数据检查采集与 SQL 参数：
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p test_redaction.py -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p test_agent_monitor.py -k redaction -v
+```
+
+## 终端时间线
+
+从 `feynman-web` 目录运行。使用已有的本地数据库连接，只读查询已初始化监控表的库。下例的账号 UUID 和记录 ID 需替换为实际值，且只应由获授权的本地维护人员使用；命令行参数不是身份认证。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m monitoring.trace_view --owner-id <账号UUID> --feedback-id <反馈ID>
+.\.venv\Scripts\python.exe -X utf8 -m monitoring.trace_view --owner-id <账号UUID> --session-id <本轮session_id>
+```
+
+按反馈查询时标明评分及被评价的模型记录。按轮次查询不加载反馈，也可以查看超时后未生成最终回答的记录。默认隐藏问题、检索词和回答原文，仅在可信终端需要查看时添加 `--show-content`。不输出 Prompt 快照或完整工具参数。Python 中可将查询结果传给 `monitoring.trace_view.print_trace(trace)`。
+
+时间线按记录生成时间排列，条长表示该步骤耗时相对于本轮最慢调用的比例，不表示起止区间或父子关系。统计只覆盖已保存记录。工具成功率不是回答正确率；累计耗时不是用户等待时间。没有可用结果的 `NULL` 与成功返回的空数组 `[]` 分开展示。
+
+没有真实反馈时，可按[本地测试说明](../tests/README.md)运行模拟工单，输入 `trace` 查看相同展示。测试数据退出即清理。
 
 保留原导入路径。前端或测试入口需与当前运行环境一样，保证项目根目录、monitoring和evaluation目录可被导入；本次未重构导入。
 

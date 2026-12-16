@@ -2,7 +2,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import warnings
-
+from typing import Literal
+from monitoring.redaction import redact_data, redact_record, redact_text
 from rag import RAG
 
 @dataclass
@@ -24,6 +25,21 @@ class LLMCallRecord:
     chat_id: str | None = None
     session_id: str | None = None
     user_answer: str | None = None
+    owner_id: str | None = None
+
+@dataclass
+class ToolCallRecord:
+    tool_call_id: str
+    tool_name: str
+    tool_args: dict
+    response_time: float
+    status: Literal["success", "error", "timeout"]
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    id: int | None = None
+    result_ids: list[str] | None = None
+    error_type: str | None = None
+    chat_id: str | None = None
+    session_id: str | None = None
     owner_id: str | None = None
 
 def calculate_cost(model, usage):
@@ -49,10 +65,10 @@ class RAGWithRecord(RAG):
         self.last_monitor_error = None
         answer = super().rag(query)
         if self.last_call is not None:
-            self.last_call.question = query
+            self.last_call.question = redact_data(query)
             self.last_call.course = self.course
             self.last_conversation_id, self.last_monitor_error = persist_record(
-                self.last_call, query, self.course)
+                self.last_call, self.last_call.question, self.course)
         return answer
 
     def llm(self, prompt):
@@ -91,8 +107,7 @@ class RAGWithRecord(RAG):
             cost=cost,
         )
 
-        print(call_record)
-        self.last_call = call_record
+        self.last_call = redact_record(call_record)
 
 
 def persist_record(record, question, course):
@@ -103,6 +118,19 @@ def persist_record(record, question, course):
         record.id = record_id
         return record_id, None
     except Exception as exc:
-        error = f"{type(exc).__name__}: {exc}"
+        error = f"{type(exc).__name__}: {redact_text(str(exc))}"
         warnings.warn(f"监控保存失败，模型结果仍然有效：{error}", RuntimeWarning)
+        return None, error
+
+def persist_tool_call(record):
+    """监控写入失败不覆盖成功的工具调用结果，返回ID和可展示的错误。"""
+    try:
+        from save_record import save_tool_call
+        record_id = save_tool_call(record)
+        record.id = record_id
+        return record_id, None
+
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {redact_text(str(exc))}"
+        warnings.warn(f"监控保存失败，工具调用结果仍然有效：{error}", RuntimeWarning)
         return None, error

@@ -5,6 +5,7 @@ import time
 from uuid import uuid4
 
 from call_record import LLMCallRecord, calculate_cost, persist_record
+from monitoring.redaction import redact_record
 
 
 class PracticeWithRecord:
@@ -44,9 +45,9 @@ class PracticeWithRecord:
             question=question, course=self.course, purpose=purpose,
             session_id=self.session_id, user_answer=user_answer, owner_id=self.owner_id,
         )
-        self.last_call = record
+        self.last_call = redact_record(record)
         self.last_conversation_id, self.last_monitor_error = persist_record(
-            record, question, self.course)
+            self.last_call, self.last_call.question, self.course)
 
     def ask(self, section, topic):
         """只使用本课程所选章节/主题的数据库知识记录出题。"""

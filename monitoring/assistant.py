@@ -10,7 +10,7 @@ from openai import OpenAI
 load_dotenv(Path(__file__).resolve().parents[1] / '.env')
 
 from agent.langchain_framework import LangChainRAG
-from call_record import persist_record
+from call_record import persist_record, persist_tool_call
 
 
 class AgentWithRecord(LangChainRAG):
@@ -43,7 +43,14 @@ class AgentWithRecord(LangChainRAG):
             record.owner_id = self.owner_id
             record.purpose = 'qa_answer'
             if record.id is None:
-                _, error = persist_record(record, query, self.course)
+                _, error = persist_record(record, record.question, self.course)
+                if error:
+                    errors.append(error)
+
+        for record in self.tool_record:
+            record.owner_id = self.owner_id
+            if record.id is None:
+                _, error = persist_tool_call(record)
                 if error:
                     errors.append(error)
 

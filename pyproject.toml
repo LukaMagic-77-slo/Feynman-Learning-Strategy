@@ -16,6 +16,7 @@ dependencies = [
     "psycopg[binary]>=3.3.6",
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
+    "rich>=15.0.0",
     "sentence-transformers>=6.1.0",
     "sqlitesearch>=0.3.0",
     "streamlit>=1.66.0",

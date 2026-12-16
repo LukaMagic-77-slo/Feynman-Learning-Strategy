@@ -6,12 +6,24 @@ from langchain.agents import create_agent
 from .langchain_tools import search
 from langchain.chat_models import init_chat_model
 from langchain.messages import HumanMessage
-from .langchain_monitor import create_monitor
+from .langchain_monitor import create_monitor, create_tool_monitor
+from monitoring.redaction import redact_data
 from uuid import uuid4
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 SYSTEM_INSTRUCTIONS = """
+
+检索原则：
+
+1. 调用搜索工具前，识别用户问题中的全部核心概念和检索目标。
+2. 当问题涉及多个对象时，搜索关键词应覆盖所有待分析对象，
+   不得仅保留其中一个对象。
+3. 对于包含指代词的追问，结合历史对话将其改写为独立、
+   完整的检索问题。
+4. 检索完成后，检查参考资料是否覆盖所有检索目标。
+5. 如果仅缺少部分对象的证据，针对缺失对象进行补充检索。
+6. 证据已经充分时，停止检索并生成回答。
 你是一名概率论学习助手。知识库涵盖概率公理、条件概率与独立性、
 一维和多维随机变量、离散与连续分布、数字特征、极限定理，
 以及随机过程和基础概率理论的入门知识。
@@ -64,20 +76,23 @@ class LangChainRAG:
         )
 
         self.call_record = []
-        monitor = create_monitor(self.call_record)
+        self.tool_record = []
+        model_monitor = create_monitor(self.call_record)
+        tool_monitor = create_tool_monitor(self.tool_record)
         self.session_id = None
 
         self.feynman_agent = create_agent(
             model=self.model,
             tools=[search],
             system_prompt=SYSTEM_INSTRUCTIONS,
-            middleware=[monitor],
+            middleware=[model_monitor, tool_monitor],
         )
 
 
     def rag(self, query, history=None):
 
         self.call_record.clear()
+        self.tool_record.clear()
         self.session_id = str(uuid4())
 
         message = list(history or [])
@@ -91,6 +106,10 @@ class LangChainRAG:
             return response["messages"][-1].content
         
         finally:
+            monitored_question = redact_data(query)
             for record in self.call_record:
                 record.session_id = self.session_id
-                record.question = query
+                record.question = monitored_question
+
+            for record in self.tool_record:
+                record.session_id = self.session_id

@@ -49,7 +49,9 @@ def save_csv(path, rows, fields):
     temporary.replace(path)
 
 
-def generate_answer(row, assistant, idtodoc):
+def generate_answer(row, idtodoc):
+    # 每题独立持有 session_id 和调用记录，避免并发任务相互覆盖。
+    assistant = LangChainRAG()
     answer = assistant.rag(row['question'])
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError('模型返回空答案')
@@ -60,7 +62,7 @@ def generate_answer(row, assistant, idtodoc):
     }
 
 
-def run_generation(answers, assistant, idtodoc, output, error_output, max_workers=6):
+def run_generation(answers, idtodoc, output, error_output, max_workers=6):
     existing = read_csv(output, FIELDS)
     if any(not row['answer_llm'].strip() for row in existing):
         raise ValueError('已有答案CSV包含空答案，请先检查')
@@ -77,7 +79,7 @@ def run_generation(answers, assistant, idtodoc, output, error_output, max_worker
     futures = {}
     interrupted = False
     try:
-        futures = {pool.submit(generate_answer, row, assistant, idtodoc): row for row in pending}
+        futures = {pool.submit(generate_answer, row, idtodoc): row for row in pending}
         with tqdm(total=len(pending), desc='生成答案', unit='题') as progress:
             for future in as_completed(futures):
                 row = futures[future]
@@ -125,10 +127,8 @@ def main():
     if len({record_key(r) for r in answers}) != len(answers):
         raise ValueError('测试集含重复(id, question)')
 
-    assistant = LangChainRAG()
     run_generation(
         answers,
-        assistant,
         idtodoc,
         PROJECT_DIR / "data" / "aqa_answers_langchain.csv",
         PROJECT_DIR / "data" / "aqa_answers_langchain_errors.csv",

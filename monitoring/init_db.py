@@ -103,6 +103,32 @@ def init_history(drop=False):
     finally:
         conn.close()
 
+def init_tool_calls():
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS tool_calls (
+                    id SERIAL PRIMARY KEY,
+                    tool_call_id TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    tool_args JSONB NOT NULL,
+                    response_time FLOAT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('success', 'error', 'timeout')),
+                    timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
+                    result_ids JSONB,
+                    error_type TEXT,
+                    chat_id TEXT,
+                    session_id TEXT NOT NULL,
+                    owner_id UUID REFERENCES web_users(id)
+                )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS tool_calls_owner_session_order ON tool_calls (owner_id, session_id, id)")
+
+        conn.commit()
+    finally:
+        conn.close()
+
 def init_web():
     schema = PROJECT_DIR / "deployment" / "web_schema.sql"
     with get_db_connection() as conn:
@@ -114,4 +140,7 @@ if __name__ == "__main__":
     init_feedback()
     init_history()
     init_web()
+    init_tool_calls()
+
+
     print("Database initialized")

@@ -1,14 +1,34 @@
 # 前端交互测试
 
-Playwright 覆盖登录、练习刷新恢复、退出、问答、赞踩、章节切换、聊天历史和移动端布局。
+[前端开发](../README.md) · [后端集成测试](../../tests/README.md)
 
-先安装依赖并准备 Playwright Chromium。可用已启动的 FastAPI 静态站点，或在 frontend/ 运行 `npm run build` 后启动 `npm run preview`。再执行：
+从 `frontend/` 目录运行。Playwright 拦截业务 API 并模拟返回，可以直接对构建后的页面测试，无需真实模型或 PostgreSQL。
 
-```bash
-PLAYWRIGHT_BASE_URL=http://127.0.0.1:4173 npm run test:ui
+## 先准备页面
+
+```powershell
+npm ci
+npx playwright install chromium
+npm run build
+npm run preview
 ```
 
-浏览器测试模拟 API 响应并验证可见交互。真实数据库行为由后端集成测试覆盖。
+保持预览运行，在另一个 PowerShell 终端进入 `frontend/`，按预览实际端口设置地址。
 
-截图和报告写入 test-results/ 等临时目录，不提交 GitHub。调整页面时保留语义标签与可访问按钮名称，避免通过删除断言让测试表面通过。
+```powershell
+$env:PLAYWRIGHT_BASE_URL = "http://127.0.0.1:4173"
+npm run test:ui
+```
 
+若已有 FastAPI 提供最新构建，直接使用默认地址 `http://127.0.0.1:8000` 即可。可在新终端运行 `npm run test:ui`。自定义浏览器路径见 [playwright.config.js](../playwright.config.js) 的 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`。
+
+## 按改动选测试
+
+| 文件 | 验证内容 |
+| --- | --- |
+| [login.spec.js](login.spec.js) | 登录、刷新恢复练习、退出 |
+| [history.spec.js](history.spec.js) | 侧栏、历史切换与继续聊天 |
+| [flows.spec.js](flows.spec.js) | 问答、赞踩、切换主题、移动端布局 |
+| [student-math.test.js](student-math.test.js) | 单独运行 `node --test tests/student-math.test.js`，无需启动页面 |
+
+这些测试验证界面行为。账号归属、SQL 写入和工具调用记录由[后端测试](../../tests/README.md)验证。

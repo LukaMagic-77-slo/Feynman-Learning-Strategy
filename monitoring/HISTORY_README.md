@@ -1,33 +1,31 @@
-# 知识问答历史侧栏（最小版本）
+# 聊天历史与连续追问
 
-沿用 save_history.py 和 record_query.py；不改变 Agent Loop、工具注册及模型调用监控。
+[Web 接口](../WEB_README.md) · [监控时间线](README.md) · [前端](../frontend/README.md)
 
-## ID 和保存时机
+**侧栏回答“用户聊过什么”，监控回答“Agent 做过什么”。** 假设同一次聊天里，第一问检索后回答，第二问直接回答。所有记录都保存成功时，数据如下。
 
-- chat_id：前端首次发送或点新建聊天时生成 UUID。同一段聊天继续提问复用它；点击侧栏加载对应 ID。
-- session_id：现有监控每次 Agent 任务生成的 ID，一个 chat_id 下可以有多个 session_id。
-- conversation_id：chat_history 中新增的可空字段，关联最终模型调用，恢复历史时用于反馈。
+| 表 | 第一问 | 第二问 |
+| --- | --- | --- |
+| `chat_history` | 1 条最终问答 | 1 条最终问答 |
+| `conversations` | 2 条模型记录 | 1 条模型记录 |
+| `tool_calls` | 1 条检索记录 | 0 条 |
 
-POST /api/qa 增加可选 chat_id；Agent 和监控完成后，API 复制汇总记录并将最终 answer 写入 chat_history，一次用户问答只保存一条历史。原 conversations 仍每个模型 response 一条，不增加重复计费记录。没有传 chat_id 的旧调用仍能正常执行，但不保存聊天历史。
+两问共用 `chat_id`，各有独立的 `session_id`。历史中的 `conversation_id` 指向本轮最后一次模型记录，用于恢复页面后的赞踩。`usage_json` 保存当轮用量供页面恢复，Dashboard 从 `conversations` 统计，避免重复计入。
 
-历史表补充 timestamp、conversation_id、usage_json；init_history() 幂等补列，不删旧数据。usage_json 只用于恢复页面显示的用量，不参与 Dashboard 统计。历史保存失败不会遮盖已经生成的答案，页面会显示警告。
+## 发消息和恢复历史
 
-## 查询与界面
+1. [App.jsx](../frontend/src/App.jsx) 首次发送或新建聊天时生成 `chat_id`。点击已有聊天时复用它。
+2. [POST /api/qa](../api.py) 按当前账号和 `chat_id` 读取已保存的问答，将全部历史按顺序交给 Agent。长对话会增加上下文消耗。
+3. 回答完成后，[save_history.py](save_history.py) 只保存当前提问与最终回答。请求未携带 `chat_id` 时跳过历史读写。
+4. [record_query.py](record_query.py) 为 `GET /api/chats` 返回最近活跃的最多 100 段聊天，用最早一条提问作标题。`GET /api/chats/{chat_id}/history` 按插入顺序返回整段历史。
+5. 浏览器在 `localStorage` 记住选中的聊天 ID。刷新或切换聊天时从服务端读取消息，不调用模型。
 
-- GET /api/chats：get_chat_list() 按 chat_id 分组，最早插入的用户提问作完整标题；最近活动的聊天在前，最多 100 段。
-- GET /api/chats/{chat_id}/history：get_history(limit=None, chat_id=...) 按 id 正序返回该聊天全部问答。
-- React HistorySidebar 显示标题，长标题省略但保留悬浮全文；App 保存当前 chat_id 和问答数组。
-- localStorage 仅保存当前选中 chat_id，消息正文从数据库恢复。加载、切换不请求模型。
-- 手机侧栏通过“打开聊天历史”按钮展开。
+## 为什么侧栏里找不到刚才的问题？
 
-## 当前范围
+- 新聊天还没有成功保存的问答时，不会出现在列表里。先核对当前登录账号和响应中的 `history_id`、`history_warning`。
+- 监控和历史分开写入。即使监控中有调用记录，历史也可能保存失败。旧监控不会自动转为聊天记录，缺少 `chat_id` 的历史不会分组展示。
+- 普通账号只能读取自己的对话。练习恢复走 [GET /api/practice/current](../practice/README.md)，不会出现在问答侧栏。
 
-仅知识问答；新聊天无成功保存的问答时不会出现在数据库侧栏。旧监控 conversations 不自动转换为历史，旧 chat_history 中 chat_id 为空的行不会出现在分组侧栏。
+**隐私边界**　聊天历史用于还原实际对话。监控副本上的脱敏规则不会自动清洗这张表。导出或分享前请单独检查。
 
-Web 先按账号和 chat_id 定位历史。继续提问时，已保存的问答按时间正序传给 Agent。当前会发送完整历史，长对话仍需测量上下文成本。旧匿名记录保持无归属，普通账号不会看到这些记录。当前练习的最近题目与评价可以恢复。
-
-## 验证
-
-根目录：uv run python -m unittest discover -s tests -v
-
-前端：npm run test:ui（需后端运行与 Playwright 浏览器配置）。模型调用使用模拟响应。数据库真实集成检查使用回滚事务，不保留测试数据。
+根目录运行 `uv run python -X utf8 -m unittest tests.test_history -v` 验证历史读写逻辑。真实账号隔离见[后端集成测试](../tests/README.md)，侧栏交互见[浏览器测试](../frontend/tests/README.md)。

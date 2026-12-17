@@ -1,58 +1,40 @@
 # React 学习界面
 
-新版界面使用 React、Vite、Tailwind、Lucide 图标及 Markdown / KaTeX 公式渲染。根目录 app.py 的 Streamlit 版本继续保留，两者不互相替代文件。
+[项目首页](../README.md) · [后端接口](../WEB_README.md) · [浏览器测试](tests/README.md)
 
-## 页面与后端
+页面使用 React、Vite 和 Tailwind，回答用 Markdown 与 KaTeX 渲染。修改页面时运行 Vite。日常使用时，FastAPI 可以直接提供构建后的静态文件。
 
-- 知识问答：输入问题、查看回答和知识来源、查看用量、提交赞踩。
-- 费曼练习：选择章节 / 主题、获取问题、提交解释、阅读评价并反馈。
-- 学习记录：从数据库读取调用、用量、费用估算、反馈及调用详情。
+## 开发时开两个终端
 
-问答与练习页提示概率论知识覆盖，练习菜单以数据库章节和主题为准。
+首次运行先按[安装说明](../README.md#首次安装)准备数据库、后端配置和 Node.js 22.12+。本机 HTTP 登录需要后端 `FEYNMAN_COOKIE_SECURE=false`。
 
-src/App.jsx 组织页面、请求和状态；src/styles.css 定义布局与响应式样式；src/main.jsx 是入口。业务模型调用和持久化位于 Python 后端，不在浏览器中执行。
+**终端一**　在仓库根目录启动后端。
 
-## 安装、开发与构建
+```powershell
+uv run uvicorn api:app --host 127.0.0.1 --port 8000
+```
 
-需要 Node.js 22.12+ 或兼容的较新 LTS。从本目录执行：
+**终端二**　在 `frontend/` 目录安装依赖并启动页面。依赖已安装且锁文件未变时可跳过 `npm ci`。
 
-```bash
+```powershell
 npm ci
 npm run dev
 ```
 
-另一个终端在项目根目录启动后端：
+打开 [开发页面](http://127.0.0.1:5173)。[Vite 配置](vite.config.js) 将 `/api` 请求转发到本机 8000 端口。模型密钥和数据库连接串只放在后端。
 
-```bash
-uv run uvicorn api:app --host 127.0.0.1 --port 8000
-```
+## 改动对应哪些文件
 
-开发地址 http://localhost:5173，Vite 将 /api 代理到 8000。构建：
+| 功能 | 阅读入口 | 易混淆的地方 |
+| --- | --- | --- |
+| 问答与反馈 | [App.jsx](src/App.jsx) | 回答中的引用由模型生成。独立 `sources` 为空时仍可能调用过搜索，查[时间线](../monitoring/README.md)确认。 |
+| 聊天侧栏 | [HistorySidebar.jsx](src/components/HistorySidebar.jsx) | `chat_id` 关联多轮，页面从后端恢复[聊天历史](../monitoring/HISTORY_README.md)。 |
+| 费曼练习 | [练习流程](../practice/README.md) | 换题时清空旧题状态，提交时带上对应的 `exercise_id`。 |
+| 学习记录 | [Dashboard 接口](../api.py) | 普通账号查看个人记录，管理员可查全库。一次提问可能贡献多次模型调用。 |
+| 公式和样式 | [studentMath.js](src/studentMath.js) · [styles.css](src/styles.css) | 修改后检查数学符号、长文本和窄屏布局。 |
 
-```bash
-npm run build
-```
+## 构建与测试
 
-构建生成 dist/，由 FastAPI 在 http://localhost:8000 提供。dist/ 被 Git 忽略，首次克隆需自行构建。提交源码与 package-lock.json，不提交 node_modules/。日常运行已有构建不需要 Node 服务。
+在 `frontend/` 运行 `npm run build` 生成 `dist/`。首次构建后重启 FastAPI，再打开 [正式构建页面](http://127.0.0.1:8000)。如果只修改了源文件却没有重新构建，8000 端口仍会显示旧页面。
 
-## 会话、反馈与错误
-
-登录使用后端 HttpOnly 会话 Cookie。操作携带 request_id，同账号可恢复已完成的返回结果。重复反馈更新同一投票。监控写入失败时仍展示已生成结果并提示。
-
-当前练习由 PostgreSQL 按账号持久化。普通账号的 Dashboard 展示个人记录，管理员可查看全库。
-
-不要把 API 密钥、数据库连接串放进前端变量或代码。调用详情可能包含用户输入和提示词，不应在未加权限前公开部署。
-
-## 浏览器测试
-
-后端需运行且本地数据库可用。从本目录执行：
-
-```bash
-npx playwright install chromium
-npm run test:ui
-```
-
-测试配置还支持 PLAYWRIGHT_BASE_URL 与 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH。浏览器测试模拟模型与反馈写入，读取真实会话 / 健康检查 / Dashboard；不是付费模型端到端质量验证。
-
-欢迎改进无障碍、手机布局、状态管理和组件拆分，请保留范围提示、保存失败状态、练习题与评价对应关系。接口细节见 [WEB_README.md](../WEB_README.md)。
-
+`node --test tests/student-math.test.js` 可以单独检查公式渲染。登录、历史、反馈等交互用 [Playwright](tests/README.md) 验证。提交源码和锁文件，保留本地生成的 `dist/`、`node_modules/` 和测试报告在版本库之外。

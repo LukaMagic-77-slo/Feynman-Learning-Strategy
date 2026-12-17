@@ -1,66 +1,52 @@
 # 概率论知识库
 
-现有 99 个知识点，保留首版 40 条及其 ID。共八章，涵盖随机事件与概率、离散型随机变量、连续型随机变量、多维随机变量、数字特征与生成函数、概率不等式与极限定理、随机过程基础、基础概率理论。扩展范围按本科概率论主干组织，统计推断和参数估计属于后续课程。
+[项目首页](../README.md) · [离线评估](../evaluation/README.md) · [练习选题](../practice/README.md)
 
-## 使用
+[knowledge.json](knowledge.json) 是人工维护的知识源。当前共 **99 条、8 章**，保留了首版 40 条记录的 ID。内容包括随机事件与概率、离散与连续随机变量、多维随机变量、数字特征与生成函数、概率不等式与极限定理、随机过程和基础概率理论。
 
-主数据是 UTF-8 JSON 数组 `knowledge.json`，每条严格包含六个字段：课程、章节、主题、知识点内容、关键词、知识点id。关键词为字符串列表；其余为字符串。知识点id稳定且唯一，不随排序改变。章节使用项目内课程名称，前端从 PostgreSQL 读取当前已收录的章节与主题。主题包含细分知识点标题，便于检索和选题。
+## 修改一条知识后
 
-```python
-import json
-from pathlib import Path
+从仓库根目录运行。校验只读本地 JSON，入库和搜索需要配置好 PostgreSQL 与嵌入模型。
 
-documents = json.loads(Path("data/knowledge.json").read_text(encoding="utf-8"))
+```powershell
+uv run python -X utf8 vector.py validate
+uv run python -X utf8 vector.py ingest
+uv run python -X utf8 vector.py search "指数分布为什么具有无记忆性？"
 ```
 
-建议索引主题、知识点内容和关键词；课程和章节可作过滤字段。若检索器只接受文本，先把关键词列表用空格连接。课程旧代码使用 question/answer/id 时，需要显式做字段映射，不能原样假定这些英文字段已存在。
+1. [data_ingest.py](../data_ingest.py) 检查字段、内容与 ID。[vector.py](../vector.py) 将课程、章节、主题、正文和关键词合并编码。
+2. 入库按知识点 ID 新增或更新 `feynman_knowledge`。从 JSON 删除条目不会自动删除数据库旧行。现有库会检查嵌入模型名和维度。
+3. 问答工具按课程过滤并用余弦距离排序，默认取前 5 条。练习按课程、章节、主题精确筛选。两条路径都读取数据库，直接修改 JSON 后需重新入库。
 
-## 表达与审核
+## 六个字段
 
-这是整理撰写的中文教学条目，不是教材逐字摘录；例题为自行构造并计算。内容覆盖定义、公式、条件、计算示例及易错点。通用数学事实和自行推导与公开教材相互核对。未来用于学习评分时，还应人工审核并另外制作评分要点和测试问题；新增知识点仍需独立评估题和人工抽查。现有评估 CSV 是首版数据的开发基线。
+每条记录是一个 JSON 对象。除关键词外，其他字段使用字符串。
 
-约定：正态记法 N(μ,σ²)第二参数为方差；指数 Exp(λ)参数为率，尺度θ=1/λ；Φ为标准正态CDF；所有概率数值近似都标注≈或“约”。不把CDF连续等同于必有密度，不把密度值当作概率，不把概率区间当作置信区间。
-
-## 核对来源与条目对应
-
-以下是公开大学课程和开放教材，用于核对定义、公式及条件；章节编号与原教材保持在此处，而不混入项目章节字段。
-
-- PDF/CDF，`prob-cont-pdf-*`、`prob-cont-cdf-*`：Penn State STAT 414 Lesson 14，14.1–14.3：https://online.stat.psu.edu/stat414/Lesson14
-- 连续概率的面积和端点解释：OpenStax Introductory Statistics 2e 5.1：https://openstax.org/books/introductory-statistics-2e/pages/5-1-continuous-probability-functions
-- 均匀分布，`prob-cont-uniform-*`：OpenStax 5.2：https://openstax.org/books/introductory-statistics-2e/pages/5-2-the-uniform-distribution；以及Penn State Lesson 14中的均匀分布部分。条件截断和平方变换示例根据定义自行推导。
-- 正态分布，`prob-cont-normal-*`：Penn State STAT 414 Lesson 16：https://online.stat.psu.edu/stat414/Lesson16；OpenStax 6.1：https://openstax.org/books/introductory-statistics-2e/pages/6-1-the-standard-normal-distribution
-- 指数分布，`prob-cont-exp-*`：OpenStax 5.3：https://openstax.org/books/introductory-statistics-2e/pages/5-3-the-exponential-distribution；Penn State STAT 414 Lesson 15：https://online.stat.psu.edu/stat414/Lesson15
-- 无记忆性和泊松过程联系：UC Berkeley Probability for Data Science 15.4：https://textbook.prob140.org/notebooks-md/15_04_Exponential_Distribution.html
-
-其中条件概率、归一化例题、尺度变化等条目是从定义和标准公式推导的补充解释。上述链接是查证入口，不表示页面上的所有应用假设都适用于本项目。
-
-## 项目数据流与生成文件
-
-knowledge.json 是人工维护的知识源；通过根目录 data_ingest.py 校验、vector.py 编码并写入 feynman_knowledge。问答和主题练习共用这张表。
-
-| 文件 | 字段 / 用途 |
+| 字段 | 用途 |
 | --- | --- |
-| ground_truth.csv | question、id；生成问题与目标知识对应 |
-| aqa_answers.csv | 旧版 RAG 的 id、question、answer_orig、answer_llm，保留对照 |
-| aqa_judge_results.csv | 旧版评分：question、id、score、reasoning、input_hash、usage_json |
-| aqa_answers_langchain.csv | 当前 LangChain 版答案；字段与旧版答案相同 |
-| aqa_judge_results_langchain.csv | 当前 LangChain 答案的评分；沿用原裁判及字段 |
-| aqa_answers_errors.csv / aqa_judge_errors.csv | 旧版失败诊断，仅本地保留 |
-| aqa_answers_langchain_errors.csv / aqa_judge_errors_langchain.csv | 当前版本失败诊断，仅本地保留 |
+| `课程`、`章节`、`主题` | 课程过滤、练习菜单和资料选择 |
+| `知识点内容` | 定义、条件、公式、例题或易错点 |
+| `关键词` | 字符串列表，参与文本编码 |
+| `知识点id` | 稳定且唯一的标识，连接检索返回、监控记录和评测题 |
 
-新旧结果按文件名分开，不代表可以直接比较准确率。比较时需确认测试问题、知识库、模型、提示词和成功样本范围一致；小批五题验证不是全知识库评估。代码的阅读与演进顺序见 [项目迭代导览](../docs/EVOLUTION.md)。
+保留已有 ID，避免打断历史引用。新增资料需注明可核查来源，确认有权使用，补充独立题目并抽查问答和练习。扩展课程时同时检查过滤条件、提示词与前端范围说明。
 
-评估运行顺序、费用和续跑规则见 [evaluation/README.md](../evaluation/README.md)。更新知识后重新入库不会自动删除数据库中被 JSON 移除的条目；备份历史结果，避免误用旧评估。
+## 评测文件
 
-## 贡献数据与发布检查
+- [ground_truth.csv](ground_truth.csv) 包含 `question` 和目标 `id`，当前 200 题覆盖 40 个知识点。新增知识不会自动加入题集。
+- [aqa_answers.csv](aqa_answers.csv) 和 [aqa_judge_results.csv](aqa_judge_results.csv) 是早期 RAG 的开发样本。
+- 带 `_langchain` 的结果由[评估脚本](../evaluation/README.md)生成。切换版本前保留原题集和结果。失败诊断可能含敏感信息，提交前逐项检查。
 
-欢迎补充知识点、清晰解释、易错点和经过核验的例题。保持六字段格式、ID 唯一稳定；新增记录注明可核查来源，不提交无授权的教材整段内容。扩展学科时需同时检查课程过滤、模型提示词和前端知识范围说明。
+## 数学约定与来源
 
-提交前从项目根目录运行：
+正态分布 N(μ, σ²) 的第二个参数为方差，指数分布 Exp(λ) 使用率参数，尺度为 1/λ。Φ 表示标准正态分布函数。近似结果应标明“约”或 ≈。注意区分概率与密度，连续的分布函数未必存在密度。
 
-```bash
-uv run python vector.py validate
-```
+下表保留教材原章节编号，便于核对公式和适用条件。项目中的条件截断、平方变换和归一化例题由定义与标准公式推导。
 
-问答和练习范围取决于已收录知识。生成问题不是人工认证的标准题库；CSV 结果是开发样本，不应被当作通用质量承诺。上传已有答案或评分 CSV 前人工检查隐私、版权与模型生成内容；错误 CSV 默认忽略，勿直接公开含敏感诊断信息的日志。
-
+| 主题 | 核对来源 |
+| --- | --- |
+| 密度、分布函数和面积 | [Penn State STAT 414 第 14 课](https://online.stat.psu.edu/stat414/Lesson14) · [OpenStax 5.1](https://openstax.org/books/introductory-statistics-2e/pages/5-1-continuous-probability-functions) |
+| 均匀分布 | [OpenStax 5.2](https://openstax.org/books/introductory-statistics-2e/pages/5-2-the-uniform-distribution) · [Penn State 第 14 课](https://online.stat.psu.edu/stat414/Lesson14) |
+| 正态分布 | [Penn State 第 16 课](https://online.stat.psu.edu/stat414/Lesson16) · [OpenStax 6.1](https://openstax.org/books/introductory-statistics-2e/pages/6-1-the-standard-normal-distribution) |
+| 指数分布 | [OpenStax 5.3](https://openstax.org/books/introductory-statistics-2e/pages/5-3-the-exponential-distribution) · [Penn State 第 15 课](https://online.stat.psu.edu/stat414/Lesson15) |
+| 无记忆性与泊松过程 | [UC Berkeley Probability for Data Science 15.4](https://textbook.prob140.org/notebooks-md/15_04_Exponential_Distribution.html) |

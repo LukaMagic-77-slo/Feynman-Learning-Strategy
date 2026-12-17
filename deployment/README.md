@@ -1,26 +1,51 @@
 # Web 部署与恢复
 
-先在隔离环境演练。这套 Compose 默认只将 Web 绑定到本机回环地址，PostgreSQL 位于容器网络内。用 HTTPS 反向代理接入时，将实际代理地址填入 `FORWARDED_ALLOW_IPS`，确保登录限流从受信的请求来源获取客户端 IP。
+[本机开发](../README.md) · [Web 接口](../WEB_README.md) · [监控排障](../monitoring/README.md)
 
-## 首次启动
+下列 Bash 命令从仓库根目录运行。[Compose](compose.yaml) 默认把 Web 绑定到 `127.0.0.1:8000`，数据库只在容器网络内可见。先在隔离环境演练，备份与恢复命令使用二进制重定向，请在 Bash 中执行。
 
-在仓库根目录，创建仅部署机器可读的 `deployment/.env.release`。从 `.env.example` 复制模型配置，再添加 `FEYNMAN_WEB_IMAGE` 和 `FEYNMAN_DB_PASSWORD`。将 `DATABASE_URL` 设为 Compose 网络中的 `postgresql://feynman:<URL 编码后的数据库密码>@db:5432/feynman`，在 HTTPS 环境保持 `FEYNMAN_COOKIE_SECURE=true`。本机 HTTP 演练时用 `false`。每次构建使用独立镜像标签，公共环境应使用已验证的镜像摘要。
+## 发布前配置
+
+在部署机器创建访问受限的 `deployment/.env.release`。从 [.env.example](../.env.example) 复制模型与嵌入配置，再核对以下变量。不要把部署配置和数据库备份提交到 Git。
+
+| 变量 | 设置 |
+| --- | --- |
+| `FEYNMAN_WEB_IMAGE` | 与构建标签一致，例如 `feynman-web:trace-v1`。每次发布使用独立标签，公共环境优先使用已验证的镜像摘要。 |
+| `FEYNMAN_DB_PASSWORD` | 为新库生成独立密码。已有数据卷不会因为修改这个变量自动换密。 |
+| `DATABASE_URL` | `postgresql://feynman:<URL 编码后的数据库密码>@db:5432/feynman`，主机使用 Compose 服务名 `db`。 |
+| `FEYNMAN_COOKIE_SECURE` | HTTPS 设为 `true`，仅本机 HTTP 演练时设为 `false`。 |
+| `FORWARDED_ALLOW_IPS` | 使用反向代理时填入实际可信代理地址，确保登录限流能识别客户端。 |
+| `FEYNMAN_ALLOW_REGISTRATION` | 定向发放账号时设为 `false`。管理员通过命令行创建。 |
+
+## 首次部署
+
+[Dockerfile](Dockerfile) 构建 React 静态页面并安装锁定的 Python 依赖。先启动数据库，再创建业务表、导入知识并创建管理员。
 
 ```bash
-docker build -f deployment/Dockerfile -t feynman-web:auth-v1 .
+docker build -f deployment/Dockerfile -t feynman-web:trace-v1 .
 docker compose --env-file deployment/.env.release -f deployment/compose.yaml up -d --wait db
 docker compose --env-file deployment/.env.release -f deployment/compose.yaml run --rm web python monitoring/init_db.py
 docker compose --env-file deployment/.env.release -f deployment/compose.yaml run --rm web python vector.py ingest
 docker compose --env-file deployment/.env.release -f deployment/compose.yaml run --rm web python -m web_auth operator --admin
-docker compose --env-file deployment/.env.release -f deployment/compose.yaml run --rm web python -m web_auth student01
 docker compose --env-file deployment/.env.release -f deployment/compose.yaml up -d --wait web
 ```
 
-旧数据库先做备份，再用同一嵌入模型运行入库。按知识点 ID 执行增量更新，原有 40 条记录沿用同一 ID。Web 迁移以事务新增表、归属字段和索引，旧的匿名记录保持无归属，仅管理员看板可见。需要认领旧记录时，先核实归属并单独迁移。Streamlit 仍可用于本机开发，Web 发布只运行 FastAPI。
+关闭自助注册时，用同样的 `run --rm web python -m web_auth student01` 创建普通账号。追加 `--reset-password` 可为已有账号重设密码并撤销其旧会话。
 
-检查 `/readyz`、章节菜单、账号隔离、问答历史、练习恢复和退出登录。已有账号可通过 `python -m web_auth 用户名 --reset-password` 重设密码并注销该账号的所有旧会话。服务重启后，未过期的登录会话和最近练习可恢复。模型请求若在返回前中断，重复提交同一个请求 ID 会返回无法确认状态，已保存的完成结果可以按原 ID 重取。
+## 从旧版升级
 
-普通账号可在登录页注册。如果内测采用定向发放账号，可将 `FEYNMAN_ALLOW_REGISTRATION=false` 写入部署配置，再用命令行发放。管理员账号由命令行创建。
+1. 保存旧镜像摘要和配置，暂停写入，按下方步骤完成备份。构建新镜像并更新 `FEYNMAN_WEB_IMAGE`。
+2. 用新镜像执行上面的 `monitoring/init_db.py` 命令。脚本先准备 Web 账号表，再创建 `tool_calls` 及索引。旧的匿名记录保持无归属，旧问答无法自动补回工具事件。
+3. 只有知识源变化时才需要再次运行 `vector.py ingest`，沿用原嵌入模型。按知识 ID 更新或新增，未出现在 JSON 中的旧记录会保留。
+4. 执行 `up -d --wait web`。检查 `/readyz`、账号隔离、章节菜单、问答历史、练习恢复和退出登录。
+
+**单独检查工具表。** `/readyz` 只检查部分 Web 表和知识数据。以下只读查询应返回 `tool_calls`，若为空，请检查迁移使用的数据库。
+
+```bash
+docker compose --env-file deployment/.env.release -f deployment/compose.yaml exec -T db psql -U feynman -d feynman -c "SELECT to_regclass('tool_calls')"
+```
+
+再用测试账号发起一次实际调用了 `search` 的问答，检查保存警告和[反馈时间线](../monitoring/README.md)。模型用量可能产生费用。监控规则只覆盖部分敏感格式，访问聊天、快照和备份仍需授权。
 
 ## 回滚
 
@@ -31,7 +56,7 @@ docker compose --env-file deployment/.env.release -f deployment/compose.yaml up 
    ```
 
 2. 代码故障优先将 `FEYNMAN_WEB_IMAGE` 改回上一个**已验证带账号权限**的版本，再执行 `up -d --wait web`。新增表与列保留。初次从匿名版本升级时，旧版只可在隔离环境运行。若该次上线失败，先关闭对外入口再恢复。
-3. 若必须恢复数据库，用相同大版本的 pgvector，在同一隔离数据库实例上创建一个新数据库并还原备份。
+3. 若必须恢复数据库，使用兼容的 PostgreSQL 大版本和 pgvector 扩展，在同一隔离数据库实例上创建一个新数据库并还原备份。
 
    ```bash
    docker compose --env-file deployment/.env.release -f deployment/compose.yaml exec -T db createdb -U feynman feynman_restore

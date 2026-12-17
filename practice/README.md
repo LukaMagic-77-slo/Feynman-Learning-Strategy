@@ -1,45 +1,28 @@
-# 费曼练习模块
+# 费曼练习
 
-让用户选择知识主题，再把理解讲给“AI 学生”听。章节与主题来自数据库内已收录的概率论知识。
+[项目首页](../README.md) · [Web 接口](../WEB_README.md) · [离线问答评估](../evaluation/README.md)
 
-## 单轮流程
+用户选定章节和主题，AI 扮演学生提问。用户用自己的话解释，系统依据**出题时的资料**给出反馈。练习使用 SQL 精确选题和模型 SDK，不经过问答 Agent 的 `search` 工具。
 
-1. get_sections(course) 返回课程章节。
-2. get_topics(course, section) 返回该章节主题。
-3. get_knowledge(course, section, topic) 用参数化 SQL 精确取得对应知识。
-4. practice.py 中的 feynman 函数根据知识生成学生角色的问题。
-5. 用户输入解释。
-6. judge.py 中的 judge_answer 根据问题、当次知识与解释输出结构化评价。
+## 从选题到评价
 
-这里不使用向量搜索，也不需要加载嵌入模型；但知识表需要先通过根目录 vector.py 入库。SQL 查询面向 feynman_knowledge。
+| 阶段 | 实现 | 关键约束 |
+| --- | --- | --- |
+| 选题 | [get_knowledge.py](get_knowledge.py) | 先列课程章节和主题，再按课程、章节、主题查询 `feynman_knowledge`。需要先完成[入库](../README.md#首次安装)。 |
+| 出题 | [practice.py](practice.py) | `feynman()` 使用所选资料生成学生问题。服务端保留题目与知识快照，答题前不向学生展示参考资料。 |
+| 恢复 | [web_state.py](../web_state.py) | 按账号保存最近一题。刷新页面后通过 `GET /api/practice/current` 恢复。 |
+| 评价 | [judge.py](judge.py) | `judge_answer()` 读取原题、当时的资料和本次解释，返回结构化评价。 |
 
-## 文件职责
+## 为什么评价时还要核对 exercise_id？
 
-- get_knowledge.py：数据库连接与课程 / 章节 / 主题精确查询，返回中文字段的知识记录。
-- match_topic.py：本地 JSON 文档的匹配辅助函数，不是在线页面的 SQL 查询入口。
-- practice.py：学生出题提示词及模型调用，返回问题和 usage。
-- judge.py：解释评价提示词、模板、Pydantic 输出结构及评分调用。
+用户可能打开两个页面，出题后又在另一页换题。`POST /api/practice/{exercise_id}/judge` 会核对当前账号的最新练习，题目过期或不匹配时返回 409。此时重新加载当前练习，避免将旧解释交给新题评分。
 
-评价包含 reasoning、score、missing_points、errors、suggestion。score 为 good、partial、bad 或 unjudgeable。它评判一次解释，不等于判断用户是否完全掌握整个主题。
+[PracticeWithRecord](../monitoring/practice_record.py) 负责快照与监控。在同一进程中可先 `ask(section, topic)` 再 `judge(user_answer)`。Web 分两次请求处理，第二次创建包装对象后用 `restore()` 还原出题时的 `snapshot()`，不重新按主题查库。
 
-## 推荐接入方式
+## 怎样读评价
 
-界面通过 [monitoring/practice_record.py](../monitoring/practice_record.py) 的 PracticeWithRecord 使用本模块：
+`score` 可取 `good`、`partial`、`bad` 或 `unjudgeable`。结合 `reasoning`、`missing_points`、`errors` 和 `suggestion` 查看本次解释。材料不足与解释错误应分别记录，网络或结构化输出失败也应单独排查。
 
-```python
-exercise = PracticeWithRecord(client)
-question, usage = exercise.ask(section, topic)
-# 将同一个 exercise 对象保留到用户提交解释
-evaluation, usage = exercise.judge(user_answer)
-```
+出题和评价共享练习的 `session_id`，在 `conversations` 中分别标为 `student_question` 和 `explanation_judge`。评价反馈关联后者。当前问答时间线只查询 `qa_answer`。监控脱敏不覆盖服务端保存的练习快照。
 
-以上是业务调用片段，不是独立运行脚本；client 与类的导入由入口配置。FastAPI 已完成接入，可按 [项目 README](../README.md) 启动界面测试。
-
-包装对象精确获取所选主题、保存当次资料快照，并记录出题与评价。不要用全部 documents 替代所选知识，也不要在提交解释前重新创建练习对象。Web 会在 PostgreSQL 保存每个账号最近一题的题目、资料快照和评价，刷新页面或重启服务后可继续。直接调用基础函数不会自动写监控记录。
-
-## 边界与贡献
-
-用户不应在答题前收到隐藏参考内容。切换主题后应重新出题，评分必须使用该题的原始知识依据。网络或结构化输出失败不代表用户解释错误，应作为调用失败处理。
-
-当前尚缺独立的解释评分基准集。欢迎提交匿名解释样例、遗漏 / 错误标注，以及“模型评分不合理”的复现案例，帮助完善评分可靠性。
-
+从仓库根目录运行 `uv run python -X utf8 -m unittest tests.test_practice_topic -v` 检查选题逻辑。换题、刷新恢复和账号隔离见[集成测试](../tests/README.md)。

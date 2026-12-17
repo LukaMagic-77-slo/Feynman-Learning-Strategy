@@ -1,62 +1,47 @@
-# Agent：从手写循环到 LangChain
+# Agent 如何回答一次提问
 
-本目录保留两种 Agent 实现，用来对照“自己组织协议”和“框架组织流程”的差异。当前入口使用 LangChain；源码保持原位置，没有把旧代码复制成多个项目。
+[项目首页](../README.md) · [监控与反馈](../monitoring/README.md) · [离线评估](../evaluation/README.md)
 
-## 先分清两组文件
+从 [LangChainRAG.rag()](langchain_framework.py) 开始读。一次调用接收已有对话和一个新问题，返回最后一条消息的正文。模型决定是否检索，因此一轮可能只有一次模型调用，也可能包含多次检索。
 
-| 文件 | 阶段 | 职责 |
-| --- | --- | --- |
-| `register_tools.py` | 手写 Agent | 保存工具定义列表与名称到函数的映射 |
-| `tools.py` | 手写 Agent | 通过自定义装饰器注册搜索工具，缓存向量索引 |
-| `agentloop.py` | 手写 Agent | 直接请求模型，解析 function_call、执行函数并回传结果 |
-| `langchain_tools.py` | 当前 LangChain | 用 `@tool` 包装搜索函数，复用缓存的索引 |
-| `langchain_framework.py` | 当前 LangChain | 创建模型与 Agent，提供 `.rag(query, history=None)` |
-| `langchain_monitor.py` | 当前 LangChain | 中间件采集每次模型请求的输入、文本、用量与耗时 |
-
-更早的固定检索生成流程在根目录 [rag.py](../rag.py)。完整演进顺序见 [迭代导览](../docs/EVOLUTION.md)。这些文件是当前仓库中保留的实现，不保证各自与某一历史提交完全一致。
-
-## 当前调用链
+## 跟一次带搜索的问答
 
 ```text
-main.py / evaluation/run_answers_gen.py
-    └─ LangChainRAG.rag()                    # 收集内存记录，不写监控表
-
-api.py / app.py
-    └─ monitoring.assistant.create_assistant()
-        └─ AgentWithRecord.rag()             # 外层管理保存与汇总
-            └─ LangChainRAG.rag()
-                └─ create_agent(...).invoke()
-                    ├─ 模型调用 → 中间件创建 LLMCallRecord
-                    ├─ 工具调用 → search → PgVectorStore.search
-                    └─ 再次模型调用 → 中间件创建下一条记录
-            └─ _persist_calls() → conversations
+用户提问
+  ├─ 模型调用 1    请求 search，正文可以为空
+  ├─ 工具调用 1    用 query 查库，返回知识点
+  └─ 模型调用 2    收到工具消息，给出回答或继续查询
 ```
 
-不是每次 `invoke()` 都只调用一次模型，也不是每个工具执行都单独创建一条 LLMCallRecord。模型要求调用工具的那轮可能只有工具调用、没有回答文本，但仍产生模型消耗。
+| 步骤 | 源码入口 | 看什么 |
+| --- | --- | --- |
+| 组装对话 | [langchain_framework.py](langchain_framework.py) | `rag()` 复制历史、追加当前问题，生成本轮 `session_id`。系统指令见 `SYSTEM_INSTRUCTIONS`。 |
+| 模型决策 | [langchain_monitor.py](langchain_monitor.py) | `create_monitor` 包住模型调用，记录输入快照、文本、Token、耗时和估算费用。 |
+| 执行检索 | [langchain_tools.py](langchain_tools.py) | `search` 使用缓存的向量存储对象，在概率论课程中最多取 5 条。工具描述会影响模型怎样构造查询。 |
+| 记录结果 | [langchain_monitor.py](langchain_monitor.py) | `create_tool_monitor` 单独计时，记录工具 ID、参数、状态、结果 ID 和异常类型。 |
+| 收尾 | [assistant.py](../monitoring/assistant.py) | 父类在 `finally` 补齐记录归属。Web 包装层再逐条保存并汇总。 |
 
-## 谁负责 RAG？
+系统指令要求覆盖多个检索目标、结合历史理解追问，并在缺少证据时补查。要核实模型是否照做，可以将工具参数与最后一次模型输入中的 `ToolMessage` 对照。工具参数记录实际提交的查询词，监控没有单独保存每一步改写过程。
 
-- 资料与检索算法仍由 `data/`、`data_ingest.py`、`vector.py` 实现，框架没有替代知识库。
-- 工具把检索能力暴露给模型，框架执行本地函数并回传结果。
-- 系统提示词指导模型如何使用资料和回答；提供工具不等于强制每题检索。当前提示词仍需明确搜索策略，正式评估时应检查实际工具轨迹。
-- 外部 `.rag()` 保持稳定，所以评估和界面不必知道内部循环由谁执行。
+## 哪些入口会写库
 
-## 历史与记录的边界
+| 入口 | 对象与生命周期 | 结果去向 |
+| --- | --- | --- |
+| [FastAPI](../api.py) | 每次问答新建 `AgentWithRecord` | 模型和工具记录入库，带 `chat_id` 时另存历史 |
+| [Streamlit](../app.py) | 页面会话内复用助手，串行调用 | 通过监控包装保存 |
+| [命令行](../main.py) | `LangChainRAG` | 打印答案，调用记录留在内存 |
+| [离线生成](../evaluation/run_answers_gen.py) | `generate_answer()` 每题新建 `LangChainRAG` | 主线程写答案 CSV |
 
-当前 `.rag()` 接收调用方提供的历史消息，没有使用 checkpointer。每次创建新消息列表，在已有历史后追加用户问题；不会自动把上一轮内部工具消息留到下一轮。
+**不要让并发任务共用一个助手。** 中间件闭包引用实例的 `call_record` 和 `tool_record`。下一轮会清空这两个列表并重设 `session_id`，可能覆盖未完成任务的记录。共享的向量存储对象与每题独立的监控列表用途不同。
 
-`call_record` 在初始化时交给中间件闭包，后续用 `.clear()` 清空同一个列表。每次 `.rag()` 生成新的 `session_id`；在 `finally` 中给本轮记录补齐问题和任务 ID。此对象目前不适合并发执行多个 `.rag()`，否则列表和 session_id 可能互相覆盖；先用独立任务对象或串行调用。
+跨轮上下文由调用方显式传入。Web 从 [chat_history](../monitoring/HISTORY_README.md) 读取过去的提问与最终回答，上一轮的内部工具消息不会自动进入下一轮。
 
-模型计时只包住 `handler(request)`，不包含随后本地工具执行的耗时。当前尚未用 `wrap_tool_call` 单独计时，也不把工具用时冒充模型用时。监控入库与反馈约定见 [monitoring/README.md](../monitoring/README.md)。
+## 本地验证
 
-## 使用与下一步
+在仓库根目录运行。以下测试模拟模型和搜索，可验证调用顺序、超时、保存和并发隔离。
 
-在项目根目录配置环境和数据库后：
-
-```bash
-uv run python main.py "请先搜索知识库，再解释指数分布的无记忆性"
+```powershell
+uv run python -X utf8 -m unittest tests.test_agent_monitor tests.test_answers_gen -v
 ```
 
-该命令会调用付费模型，但不写监控表。需要在线入库时通过监控工厂进入，网页入口详见 [Web 说明](../WEB_README.md)。
-
-后续可按顺序完善：缺失用量和异常保护、任务级记录隔离、LangChain 替身测试、工具执行追踪，再考虑框架状态持久化与费曼追问。不要为一次目录整理同时修改数据库、前端和练习业务。
+想比较不同实现，可依次看 [固定检索的 RAG](../rag.py)、[手写 Agent 循环](agentloop.py) 和 [LangChain 版本](langchain_framework.py)。当前 Web 问答使用最后一种。
